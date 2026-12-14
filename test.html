@@ -430,21 +430,32 @@ function buildExercisesFromLastSession(routine, lastSession) {
     if (!lastEx || !lastEx.sets || lastEx.sets.length === 0) {
       return cloneExerciseForSession(routineEx);
     }
-    // Use same number of sets as the routine plan, but fill values from last session
+    // Use same number of sets as the routine plan, but fill values from last session.
+    // Tolerant to every way a drop can be stored: inline entry (type "drop"),
+    // entry saved without "type" but with stages, or legacy stages attached to a normal set.
+    const hasDrops = s => !!s && (s.drops || []).length > 0;
+    const isDrop = s => !!s && (s.type === "drop" || (s.type == null && hasDrops(s)));
+    const cloneStages = arr => (arr || []).map(d => ({ id: uid(), reps: d.reps, weight: d.weight }));
+    const lastDropEntries = lastEx.sets.filter(isDrop);
+    let dropCounter = 0;
     const sets = routineEx.sets.map((planSet, i) => {
       const lastSet = lastEx.sets[i] || lastEx.sets[lastEx.sets.length - 1];
-      if (planSet.type === "drop" && lastSet.type === "drop") {
+      if (isDrop(planSet)) {
+        const ld = isDrop(lastSet) ? lastSet : (lastDropEntries[dropCounter] || lastDropEntries[lastDropEntries.length - 1] || null);
+        dropCounter++;
         return {
           id: uid(), type: "drop",
           reps: planSet.reps, weight: planSet.weight,
-          drops: lastSet.drops ? lastSet.drops.map(d => ({ ...d, id: uid() })) : planSet.drops.map(cloneSetForSession)
+          drops: hasDrops(ld) ? cloneStages(ld.drops) : cloneStages(planSet.drops)
         };
       }
+      // Normal set. Keep legacy stages attached to it (last session first, then plan).
+      const legacyStages = hasDrops(lastSet) && !isDrop(lastSet) ? lastSet.drops : planSet.drops;
       return {
         id: uid(), type: "normal",
         reps: lastSet.reps || planSet.reps,
         weight: lastSet.weight !== undefined ? lastSet.weight : planSet.weight,
-        drops: []
+        drops: cloneStages(legacyStages)
       };
     });
     return {
@@ -868,7 +879,7 @@ function buildInsights(logs, nutrition, proteinGoal) {
     list
   };
 }
-const APP_VERSION = "2.8.16";
+const APP_VERSION = "2.8.19";
 const DEFAULT_PROTEIN_GOAL = 120;
 const FOODS = [{
   name: "2 huevos",
@@ -1849,7 +1860,7 @@ function ExercisePlanEditor({
 
 function renderLastSession(logs, todayISO, C) {
   const sorted = [...(logs || [])].sort((a,b) => b.date.localeCompare(a.date));
-  const last = sorted.find(l => l.date !== todayISO()) || sorted[0];
+  const last = sorted[0];
   if (!last) return /*#__PURE__*/React.createElement("p", { className: "text-sm mb-6", style: { color: C.textDim } }, "Sin sesiones aún");
   const parts = last.date.split("-");
   const dow = ["Dom","Lun","Mar","Mié","Jue","Vie","Sáb"][new Date(last.date + "T12:00:00").getDay()];
@@ -5765,12 +5776,11 @@ function MainApp({
     }
   }
   async function finalizeSessionExtras(id, extras) {
-    setLogs(prev => prev.map(l => l.id === id ? {
-      ...l,
-      ...extras
-    } : l));
+    // Strip undefined values — Firestore rejects them
+    const cleaned = JSON.parse(JSON.stringify(extras));
+    setLogs(prev => prev.map(l => l.id === id ? { ...l, ...cleaned } : l));
     try {
-      await db.collection("sessions").doc(id).update(extras);
+      await db.collection("sessions").doc(id).update(cleaned);
     } catch (e) {
       setError("No se pudieron guardar los detalles de la sesión.");
     }
